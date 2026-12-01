@@ -4,6 +4,25 @@ A telemedicine platform that connects patients with doctors. Patients can book a
 
 **Live:** [aurahealthh.vercel.app](https://aurahealthh.vercel.app)
 
+## Contents
+
+- [Features](#features)
+- [Tech stack](#tech-stack)
+- [Architecture and request flows](#how-it-works)
+- [AI features and data flow](#how-ai-is-used)
+- [Performance and scalability](#performance-and-scalability)
+- [Project structure](#project-structure)
+- [Local setup](#run-it-locally)
+- [Deployment and verification](#deployment)
+
+## How the roles fit together
+
+| Role | Typical workflow |
+|---|---|
+| Patient | Verify an email address, browse approved doctors, buy consultation credits, choose a slot, and join the appointment. Review visit instructions and use the chat, report, wellness, and reminder tools from the patient dashboard. |
+| Doctor | Submit a certificate for review, sign in after approval and registration, and manage upcoming visits. Open a visit briefing, consult by chat or video, publish medication changes, and track earnings and withdrawals. |
+| Admin | Review doctor applications, manage accounts and pending appointment requests, confirm completed consultations, and review payout requests and platform metrics. |
+
 ## Features
 
 ### Accounts and doctor discovery
@@ -17,6 +36,7 @@ A telemedicine platform that connects patients with doctors. Patients can book a
 ### Booking and consultations
 
 - A guided booking flow lets patients select a doctor, pick a date and an available slot, enter the reason for the visit, and confirm the booking. Patients and doctors can view upcoming and past appointments from their dashboards.
+- Doctors can cancel an appointment before it starts. The slot reopens, both dashboards show the cancellation, and consultation credits return to the original payment balance when that payment remains eligible.
 - Patients and doctors can exchange real-time messages and reopen saved conversations. Appointment video rooms use WebRTC with microphone and camera controls.
 - Patients can allow or revoke sharing for each appointment. The doctor's visit briefing shows the reason for the visit and, when shared, recent report summaries and the last seven days of doses marked taken or skipped.
 - Once a visit starts, doctors can publish instructions to start, stop, or change a medicine. Patients review each change and can apply it to their reminder schedule.
@@ -51,7 +71,6 @@ A telemedicine platform that connects patients with doctors. Patients can book a
 - The wallet tracks AI and consultation credits separately and shows transaction history. It starts with 30 welcome AI credits. An AI chat message costs 1 credit, a report analysis costs 10, and a 10-minute live skin analysis session costs 5.
 - Booking costs 100 consultation credits from a verified Razorpay Live Mode purchase. Starter, Plus, and Pro packs include 100, 300, and 1,000 consultation credits plus 10, 30, and 100 AI credits, respectively.
 - Razorpay checkout and webhooks verify payments before credits are added to the wallet.
-- **Razorpay Test Mode card** for a sandbox checkout: `4239 5360 0631 5640` (Visa, any CVV and any future expiry). AuraHealth's consultation checkout requires Razorpay Live Mode. [Razorpay test card guide](https://razorpay.com/blog/accept-international-payments-webflow/)
 - Doctors can track earnings, see available balances and payout history, and request withdrawals from cleared earnings.
 - Admins confirm completed consultations, can place earnings on hold or release them, and review withdrawal requests. They record the payment reference after transferring funds.
 
@@ -80,20 +99,24 @@ A telemedicine platform that connects patients with doctors. Patients can book a
 
 ```mermaid
 flowchart LR
-    Browser["React app<br/>(patient / doctor / admin)"]
-    API["Express API"]
-    IO["Socket.IO<br/>(chat + video signaling)"]
+    Browser["React app on Vercel"]
+    Proxy["Nginx on EC2"]
+    API["Express REST + SSE"]
+    IO["Socket.IO chat + video signaling"]
     DB[("MongoDB")]
     Redis[("Redis")]
-    Ext["Gemini · Cloudinary ·<br/>Razorpay · Email"]
+    Ext["Gemini, Cloudinary, Razorpay, Gmail SMTP"]
+    Peer["Other participant's browser"]
 
-    Browser -->|REST| API
-    Browser <-->|real-time| IO
+    Browser <-->|HTTP and WebSocket| Proxy
+    Proxy --> API
+    Proxy <--> IO
     API --> DB
     API --> Ext
+    API --> Redis
     IO --> DB
     IO <--> Redis
-    Browser <-.->|"WebRTC video (peer-to-peer)"| Browser
+    Browser <-.->|WebRTC media| Peer
 ```
 
 - **REST API** handles logins, bookings, uploads, payments and the AI features.
@@ -107,6 +130,7 @@ flowchart LR
 |---|---|
 | Accounts | Email verification stages a pending patient record before account creation. MongoDB TTL fields expire pending registrations and password reset codes. Express middleware resolves role sessions for protected routes, and Socket.IO verifies a JWT during its handshake. CORS allowlists configure which browser origins can make credentialed requests. |
 | Appointment booking | The server calculates available slots and validates the selection again at booking time. One MongoDB transaction consumes consultation credits from eligible payment records, creates the appointment, and writes the ledger entry. A unique doctor/date/time index prevents two successful bookings of the same slot. A partial unique patient/date index applies the per-day constraint to paid bookings. |
+| Appointment cancellation | The backend checks that the signed-in doctor owns the appointment and that the scheduled time is still in the future. A transaction removes the active booking, records the cancellation for both dashboards, and restores spent credits to the original paid, unblocked funding record when eligible. |
 | Payments and payouts | The backend creates Razorpay orders and checks payment details and capture status. Checkout and webhook signatures use HMAC-SHA256 and timing-safe comparison, with the webhook verified against the original request bytes. A conditional update and transaction prevent duplicate credit grants when confirmation arrives through both paths. Refund and dispute events can block affected funding. Payout review uses conditional state changes, a withdrawal request key, and unique payout references to avoid duplicate processing. |
 | Chat and calls | Chat messages are stored in MongoDB and broadcast to a Socket.IO conversation room. REST endpoints return saved conversations. For meetings, the server validates the appointment and relays WebRTC offers, answers, and ICE candidates. Browsers exchange media directly when a connection can be established, keeping video traffic off the application servers. |
 | Reminders | Schedule times are evaluated in the patient's configured time zone. The browser checks for due alerts and uses localStorage to avoid repeating alerts already shown. Each backend instance runs an email scheduler, with an atomic dose-log claim and unique reminder/date/time index coordinating delivery across instances. Failed sends clear the claim so a later eligible pass can retry. |
@@ -229,15 +253,28 @@ npm run dev
 
 Open http://localhost:5173. Check backend connectivity at http://localhost:5000/healthz.
 
+### Configuration by feature
+
+| Variables | Used for |
+|---|---|
+| `MONGO_URI`, `REDIS_URL`, `JWT_SECRET` | Database access, Socket.IO coordination and rate limits, and signed sessions |
+| `PORT`, `CORS_ORIGINS`, `VITE_API_URL` | Backend listen port, comma-separated browser origins, and frontend API and Socket.IO base URL |
+| `EMAIL`, `PASS_KEY`, `FRONTEND_URL` | Gmail SMTP and links in outgoing emails |
+| `CLOUD_NAME`, `API_KEY`, `API_SECRET` | Cloudinary uploads such as profile photos, certificates, and reports |
+| `GEMINI_API_KEY` | Server-side AI requests |
+| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | Payment orders, checkout verification, and webhook verification |
+
 ## Deployment
 
-- Vercel hosts the frontend. Set `VITE_API_URL` to the public backend URL and include the frontend origin in the backend's `CORS_ORIGINS` list.
+- Vercel hosts the frontend. Use `Frontend/` as the project root and set `VITE_API_URL` to the public backend URL. Include the frontend origin in the backend's `CORS_ORIGINS` list. The rewrite in `Frontend/vercel.json` serves the React entry point for direct visits to client-side routes.
 - The backend runs on AWS EC2. From the repository root on the server, run `docker compose up -d --build` after pulling changes. The Compose configuration starts two backend instances behind Nginx, with MongoDB and Redis configured through `Backend/.env`.
 - For Razorpay webhook verification, configure `/razorpay/webhook` with the same secret as `RAZORPAY_WEBHOOK_SECRET`.
 
 `GET /healthz` returns HTTP 200 when MongoDB is connected and HTTP 503 otherwise.
 
 GitHub Actions runs frontend lint and build checks, backend syntax checks, and a backend Docker build for pushes and pull requests targeting `main`.
+
+For local verification, run `npm run lint` and `npm run build` from `Frontend/`. From the repository root, run `docker build -t aura-health-backend:local ./Backend` to check the backend image. To exercise the app end to end, start both services and use patient, doctor, and admin accounts to check registration, booking, chat, calls, and appointment cancellation. Checkout and webhook verification require a configured Razorpay account.
 
 ## More Docs
 
