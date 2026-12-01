@@ -2,6 +2,8 @@
 
 A telemedicine platform that connects patients with doctors. Patients can book appointments, video-call and chat with doctors, use AI health tools, set medicine reminders, and get help fast in an emergency.
 
+The React frontend runs on Vercel. On AWS EC2, a host Nginx proxy terminates HTTPS and forwards API traffic to Docker Compose Nginx, which balances requests across two Node.js and Express replicas. MongoDB stores application records, Redis coordinates real-time events and rate limits, Gemini powers AI-assisted features, and Razorpay handles credit purchases.
+
 **Live:** [aurahealthh.vercel.app](https://aurahealthh.vercel.app)
 
 ## Contents
@@ -100,15 +102,19 @@ A telemedicine platform that connects patients with doctors. Patients can book a
 ```mermaid
 flowchart LR
     Browser["React app on Vercel"]
-    Proxy["Nginx on EC2"]
-    API["Express REST + SSE"]
-    IO["Socket.IO chat + video signaling"]
+    HostProxy["Host Nginx on EC2"]
+    Proxy["Compose Nginx load balancer"]
+    subgraph Replicas["Two Express backend replicas"]
+        API["REST + SSE"]
+        IO["Socket.IO chat + video signaling"]
+    end
     DB[("MongoDB")]
     Redis[("Redis")]
     Ext["Gemini, Cloudinary, Razorpay, Gmail SMTP"]
     Peer["Other participant's browser"]
 
-    Browser <-->|HTTP and WebSocket| Proxy
+    Browser <-->|HTTPS and secure WebSocket| HostProxy
+    HostProxy <-->|Loopback port 8081| Proxy
     Proxy --> API
     Proxy <--> IO
     API --> DB
@@ -159,7 +165,7 @@ Browser speech recognition converts audio to text before a prompt is sent, and b
 | Route-level code splitting | React `lazy` and Vite load pages on demand. Maps, charts and other page-specific code can load with the routes that need them. Selected screens use `AbortController` to cancel superseded requests and run independent requests concurrently. |
 | Compression and streaming | Express compresses eligible HTTP responses. SSE is exempted from compression, and Nginx disables proxy buffering for `/chat/stream` so generated text can reach the browser as it arrives. |
 | Targeted database work | Compound indexes cover common access patterns such as conversation history, credit history and scheduled doses. Selected service queries use field projections, read-only `lean()` results, pagination or bounded history. Aggregations compute metrics in MongoDB. |
-| Shared state across API replicas | Nginx distributes traffic between the two backend containers using IP affinity and forwards WebSocket upgrades. Redis Pub/Sub distributes socket events between instances and centralizes rate-limit counters. Durable application records are shared through MongoDB, and uploaded files go to Cloudinary. |
+| Load balancing and shared state | Compose Nginx configures an `ip_hash` upstream pool with two backend containers and forwards WebSocket upgrades. Redis Pub/Sub distributes Socket.IO events between instances, and Redis stores shared rate-limit counters. Both replicas use the same MongoDB database and Cloudinary account. |
 | Bounded and cached external work | The maps helper caches hospital results for 10 minutes per process by rounded coordinates and radius, uses timeouts and alternate Overpass endpoints, and batches road-distance lookups through OSRM's table endpoint. Selected AI endpoints use input or upload limits, Redis throttling, AI credit checks, or session expiry to bound work. |
 | Deployment lifecycle | Compose waits for both backend containers to pass MongoDB-backed health checks before starting Nginx. The Node process handles termination signals by closing sockets, stopping the reminder scheduler and releasing database connections. CI runs frontend lint and build checks, backend syntax checks, and a Docker image build. |
 
@@ -267,8 +273,25 @@ Open http://localhost:5173. Check backend connectivity at http://localhost:5000/
 ## Deployment
 
 - Vercel hosts the frontend. Use `Frontend/` as the project root and set `VITE_API_URL` to the public backend URL. Include the frontend origin in the backend's `CORS_ORIGINS` list. The rewrite in `Frontend/vercel.json` serves the React entry point for direct visits to client-side routes.
-- The backend runs on AWS EC2. From the repository root on the server, run `docker compose up -d --build` after pulling changes. The Compose configuration starts two backend instances behind Nginx, with MongoDB and Redis configured through `Backend/.env`.
+- The backend runs on AWS EC2. Host Nginx owns ports 80 and 443 and terminates HTTPS. Both API proxy locations forward to Compose Nginx on `127.0.0.1:8081`. Compose Nginx forwards REST, streaming and WebSocket traffic to the two backend replicas. Both replicas use the MongoDB and Redis connections configured in `Backend/.env`.
 - For Razorpay webhook verification, configure `/razorpay/webhook` with the same secret as `RAZORPAY_WEBHOOK_SECRET`.
+
+On the EC2 host, the server-local `compose.ec2.yml` overrides the default port mapping so Compose Nginx can run alongside host Nginx:
+
+```yaml
+services:
+  nginx:
+    ports: !override
+      - "127.0.0.1:8081:80"
+```
+
+Run updates from the repository root on EC2 with the override:
+
+```bash
+git pull --ff-only origin main &&
+docker compose -f docker-compose.yml -f compose.ec2.yml up -d --build --wait &&
+curl -fsS http://127.0.0.1:8081/healthz
+```
 
 `GET /healthz` returns HTTP 200 when MongoDB is connected and HTTP 503 otherwise.
 
