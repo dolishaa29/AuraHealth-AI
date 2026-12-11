@@ -47,7 +47,7 @@ The React frontend runs on Vercel. On AWS EC2, a host Nginx proxy terminates HTT
 
 ### AI health and wellness tools
 
-- The Gemini health chatbot streams replies, supports limited guest access, and offers voice dictation and read-aloud on supported browsers.
+- The public Gemini health chatbot streams replies without sign-in, credits, or an app-imposed question quota. It offers voice dictation and read-aloud on supported browsers.
 - Symptom triage suggests an urgency level and a relevant specialty, with matching doctors when available.
 - Patients can upload PDF medical reports for AI summaries, ask follow-up questions, reopen or delete saved reports, and generate a written trends summary across their report history.
 - Skin analysis supports uploaded photos and live webcam captures. The live tool supports voice input for describing concerns and read-aloud for results.
@@ -70,7 +70,7 @@ The React frontend runs on Vercel. On AWS EC2, a host Nginx proxy terminates HTT
 
 ### Credits and payouts
 
-- The wallet tracks AI and consultation credits separately and shows transaction history. It starts with 30 welcome AI credits. An AI chat message costs 1 credit, a report analysis costs 10, and a 10-minute live skin analysis session costs 5.
+- The wallet tracks AI and consultation credits separately and shows transaction history. It starts with 30 welcome AI credits. A report analysis costs 10 credits, and a 10-minute live skin analysis session costs 5.
 - Booking costs 100 consultation credits from a verified Razorpay Live Mode purchase. Starter, Plus, and Pro packs include 100, 300, and 1,000 consultation credits plus 10, 30, and 100 AI credits, respectively.
 - Razorpay checkout and webhooks verify payments before credits are added to the wallet.
 - Doctors can track earnings, see available balances and payout history, and request withdrawals from cleared earnings.
@@ -149,7 +149,7 @@ The Express backend calls Gemini using the server-side `GEMINI_API_KEY`. Each fe
 
 | AI feature | What goes to Gemini and what happens next |
 |---|---|
-| Health assistant | The backend sends the user's prompt and, when selected, a language instruction. The streaming endpoint iterates over Gemini response chunks and emits Server-Sent Events (SSE) over an HTTP POST. The browser reads the response stream and appends chunks to the answer. Redis-backed quotas limit guest usage, and signed-in requests debit AI credits. |
+| Health assistant | The backend classifies prompts for health relevance before generating a health answer in the selected language. Unrelated prompts receive a short redirect. The streaming endpoint emits Server-Sent Events (SSE) over an HTTP POST, and the browser appends each text chunk as it arrives. |
 | Symptom triage | A text prompt includes the symptom description and the specialties present in the doctor directory. It requests a specialty, urgency label, and short explanation. Nearby care can use the inferred specialty when looking up doctors. |
 | Report analysis | The initial request sends the PDF with a prompt for a plain-language summary. Cloudinary stores the original, and MongoDB stores the summary, file reference and message history. For a follow-up, the current backend passes the submitted question text to Gemini and saves the exchange to the report. The separate trends flow sends dated summaries from at least two reports and returns a written comparison. |
 | Skin analysis | The service sends a photo or a sampled webcam frame with the patient's optional concern. Live analysis uses a credit-funded session with a server-checked expiry. The frontend encodes frames as JPEG, allows one analysis request at a time, and pauses AI frame submissions during pulse measurement. |
@@ -167,7 +167,7 @@ Browser speech recognition converts audio to text before a prompt is sent, and b
 | Targeted database work | Compound indexes cover common access patterns such as conversation history, credit history and scheduled doses. Selected service queries use field projections, read-only `lean()` results, pagination or bounded history. Aggregations compute metrics in MongoDB. |
 | Load balancing and shared state | Compose Nginx configures an `ip_hash` upstream pool with two backend containers and forwards WebSocket upgrades. Redis Pub/Sub distributes Socket.IO events between instances, and Redis stores shared rate-limit counters. Both replicas use the same MongoDB database and Cloudinary account. |
 | Bounded and cached external work | The maps helper caches hospital results for 10 minutes per process by rounded coordinates and radius, uses timeouts and alternate Overpass endpoints, and batches road-distance lookups through OSRM's table endpoint. Selected AI endpoints use input or upload limits, Redis throttling, AI credit checks, or session expiry to bound work. |
-| Deployment lifecycle | Compose waits for both backend containers to pass MongoDB-backed health checks before starting Nginx. The Node process handles termination signals by closing sockets, stopping the reminder scheduler and releasing database connections. CI runs frontend lint and build checks, backend syntax checks, and a Docker image build. |
+| Deployment lifecycle | Compose waits for both backend containers to pass MongoDB-backed health checks before starting Nginx. The Node process handles termination signals by closing sockets, stopping the reminder scheduler and releasing database connections. CI runs backend syntax checks and builds the backend Docker image. |
 
 The Compose topology runs two API replicas on one EC2 host, so host and proxy availability remain shared. MongoDB, Redis and external-provider quotas constrain throughput as traffic grows. The hospital cache is local to each process, reminder scheduling runs in each replica, and WebRTC currently configures STUN without a TURN relay, which can limit call connectivity on restrictive networks. Some queries, including the report trends history, grow with user data. The repository configuration establishes these design properties. Throughput, latency, and failover capacity would require load and resilience measurements.
 
@@ -295,7 +295,17 @@ curl -fsS http://127.0.0.1:8081/healthz
 
 `GET /healthz` returns HTTP 200 when MongoDB is connected and HTTP 503 otherwise.
 
-GitHub Actions runs frontend lint and build checks, backend syntax checks, and a backend Docker build for pushes and pull requests targeting `main`.
+GitHub Actions runs backend syntax checks and builds the backend Docker image on pushes and pull requests targeting `main`. Once deployment is enabled, a passing run on `main` updates EC2 to the checked commit and verifies `/healthz`. Use **Actions → Backend CI/CD → Run workflow** on `main` to retry a release.
+
+To enable production deployment, create a GitHub Actions environment named `production` and restrict deployment branches to `main`. Configure these settings in that environment.
+
+| Setting | Value |
+| --- | --- |
+| Variables `EC2_HOST`, `EC2_USER`, `EC2_APP_DIR` | SSH hostname or IP on port 22, deployment user, and absolute path to the existing checkout |
+| Secret `EC2_SSH_KEY` | Private key for the deployment user, usable without an interactive passphrase |
+| Secret `EC2_KNOWN_HOSTS` | OpenSSH `known_hosts` entry for `EC2_HOST`, verified against the server's host key |
+
+The EC2 deployment user needs non-interactive access to GitHub and Docker, and the runner must be able to reach its SSH port. Keep `Backend/.env` and `compose.ec2.yml` in the EC2 checkout. Set the **repository-level** Actions variable `DEPLOY_PRODUCTION` to `true` to enable deployment.
 
 For local verification, run `npm run lint` and `npm run build` from `Frontend/`. From the repository root, run `docker build -t aura-health-backend:local ./Backend` to check the backend image. To exercise the app end to end, start both services and use patient, doctor, and admin accounts to check registration, booking, chat, calls, and appointment cancellation. Checkout and webhook verification require a configured Razorpay account.
 

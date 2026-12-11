@@ -1,15 +1,8 @@
 const express = require("express");
-const { chat, chatStream } = require("../service/botservice");
-const { chatLimiter, guestChatLimiter } = require("../middleware/rateLimit");
-const optionalAuth = require("../middleware/optionalAuth");
+const { chat, chatStream, validateChatRequest } = require("../service/botservice");
 const router = express.Router();
 
-router.post("/chat", optionalAuth, chatLimiter, guestChatLimiter, async (req, res) => {
-  await chat(req, res);
-});
-
-router.post("/chat/stream", optionalAuth, chatLimiter, guestChatLimiter, async (req, res) => {
-  await chatStream(req, res);
-});
+router.post("/chat", validateChatRequest, chat);
+router.post("/chat/stream", validateChatRequest, chatStream);
 
 module.exports = router;

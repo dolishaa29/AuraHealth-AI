@@ -12,7 +12,7 @@ const COSTS = [
   ['Book a doctor', '20'],
   ['Explain a lab report', '10'],
   ['Live skin scan, 10 min', '5'],
-  ['AuraBot message', '1'],
+  ['AuraBot message', 'Free'],
   ['Reminders, SOS, hospitals', 'Free'],
 ];
 

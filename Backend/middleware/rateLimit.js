@@ -7,15 +7,6 @@ async function sendCommand(...args) {
   return pubClient.sendCommand(args);
 }
 
-const chatLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  limit: 20,
-  standardHeaders: true,
-  legacyHeaders: false,
-  store: new RedisStore({ sendCommand, prefix: "rl:chat:" }),
-  message: { success: false, message: "Too many requests, please slow down." },
-});
-
 const skinAnalysisLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 20,
@@ -43,21 +34,6 @@ const hospitalLimiter = rateLimit({
   message: { success: false, message: "Too many requests, please slow down." },
 });
 
-
-const GUEST_CHAT_PER_DAY = 5;
-const guestChatLimiter = rateLimit({
-  windowMs: 24 * 60 * 60 * 1000,
-  limit: GUEST_CHAT_PER_DAY,
-  standardHeaders: true,
-  legacyHeaders: false,
-  skip: (req) => Boolean(req.user),
-  store: new RedisStore({ sendCommand, prefix: "rl:guestchat:" }),
-  message: {
-    success: false,
-    message: "You've used your " + GUEST_CHAT_PER_DAY + " free messages for today. Log in to keep chatting.",
-  },
-});
-
 const prescriptionLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 5,
@@ -78,4 +54,4 @@ const wellnessLimiter = rateLimit({
   message: { msg: "Too many requests. Try again in a minute." },
 });
 
-module.exports = { chatLimiter, skinAnalysisLimiter, triageLimiter, hospitalLimiter, guestChatLimiter, prescriptionLimiter, wellnessLimiter };
+module.exports = { skinAnalysisLimiter, triageLimiter, hospitalLimiter, prescriptionLimiter, wellnessLimiter };

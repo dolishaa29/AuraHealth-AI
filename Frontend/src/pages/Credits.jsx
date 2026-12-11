@@ -11,7 +11,6 @@ const COST_LABELS = {
   slotBooking: "Book a doctor slot",
   reportAnalysis: "Explain a report",
   liveSession: "Skin scan, 10 min",
-  aiChat: "AuraBot message",
 };
 
 const PACK_STYLES = [

@@ -1,6 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
 import { X, Send, Stethoscope, Sparkles } from "lucide-react";
-import Cookies from "js-cookie";
 import VoiceInput, { VoiceLanguage } from "./VoiceInput";
 
 const FALLBACK_MESSAGE = "Sorry, I couldn't process that. Please try again.";
@@ -57,24 +56,21 @@ const Bot = ({ raised = false }) => {
     abortControllerRef.current = controller;
 
     try {
-
-      const token = Cookies.get("token");
       const res = await fetch(`${import.meta.env.VITE_API_URL}/chat/stream`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        credentials: "omit",
         body: JSON.stringify({ prompt: text, language }),
         signal: controller.signal,
       });
 
-      if (res.status === 400 || res.status === 402 || res.status === 429) {
+      if (res.status === 400) {
         const data = await res.json().catch(() => ({}));
         updateLastMessage(() => ({ text: data.message || FALLBACK_MESSAGE, sender: "bot", streaming: false }));
         return;
       }
 
       if (!res.ok || !res.body) throw new Error(`Request failed with status ${res.status}`);
-      if (token) window.dispatchEvent(new Event("credits-changed"));
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder("utf-8");
@@ -159,7 +155,7 @@ const Bot = ({ raised = false }) => {
               <p className="text-white font-extrabold text-sm tracking-tight">AuraHealth Bot</p>
               <div className="flex items-center gap-1.5 mt-0.5">
                 <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full" />
-                <p className="text-indigo-200 text-[10px] font-semibold">Online · Ask me anything</p>
+                <p className="text-indigo-200 text-[10px] font-semibold">Ask a health question</p>
               </div>
             </div>
           </div>
@@ -253,7 +249,7 @@ const Bot = ({ raised = false }) => {
               <Send size={13} />
             </button>
           </div>
-          <p className="text-[10px] text-slate-300 text-center mt-2">For informational purposes only · Not medical advice · {Cookies.get("token") ? "1 credit per message" : "5 free messages a day"}</p>
+          <p className="text-[10px] text-slate-300 text-center mt-2">General health information · Free to use</p>
         </div>
       </div>
 

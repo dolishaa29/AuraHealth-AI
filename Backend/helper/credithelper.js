@@ -10,7 +10,6 @@ const WELCOME_CREDITS = 30;
 const CREDIT_COSTS = {
   reportAnalysis: 10,
   slotBooking: BOOKING_CREDITS,
-  aiChat: 1,
   liveSession: 5,
 };
 
