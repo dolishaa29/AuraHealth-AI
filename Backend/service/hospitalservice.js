@@ -8,17 +8,24 @@ const {
   getShortestRoute,
 } = require("../helper/hospitalhelper");
 
+async function findHospitals(lat, lng, radii) {
+  for (const radius of radii) {
+    const matches = await getOutsideHospitals(lat, lng, radius);
+    if (matches === null || matches.length) return matches;
+  }
+  return [];
+}
+
 exports.nearbyHospitals = async (req, res) => {
   const lat = parseFloat(req.query.lat);
   const lng = parseFloat(req.query.lng);
   const issue = req.query.issue;
 
-  let radiusKm = parseFloat(req.query.radiusKm) || 10;
-  if (radiusKm > 50) {
-    radiusKm = 50;
-  }
+  const requestedRadius = parseFloat(req.query.radiusKm);
+  const hasRadius = Number.isFinite(requestedRadius) && requestedRadius > 0;
+  const radii = hasRadius ? [Math.min(requestedRadius, 50)] : [25, 50, 100];
 
-  if (isNaN(lat) || isNaN(lng)) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
     return res.status(400).json({ success: false, message: "lat and lng are required" });
   }
 
@@ -33,8 +40,11 @@ exports.nearbyHospitals = async (req, res) => {
   }
 
   const [doctors, outsideHospitals] = await Promise.all([
-    getOurDoctors(lat, lng, radiusKm, specialization),
-    getOutsideHospitals(lat, lng, radiusKm),
+    getOurDoctors(lat, lng, radii[0], specialization).catch((err) => {
+      console.log("AuraHealth doctor lookup failed:", err.message);
+      return [];
+    }),
+    findHospitals(lat, lng, radii),
   ]);
   const hospitals = outsideHospitals || [];
 

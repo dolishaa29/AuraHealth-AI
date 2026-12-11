@@ -69,15 +69,18 @@ const toPlaces = (results) => {
   return [...doctors, ...hospitals].sort((a, b) => (distanceOf(a) ?? Infinity) - (distanceOf(b) ?? Infinity));
 };
 
-const MapFocus = ({ position, selected, path }) => {
+const MapFocus = ({ position, places, selected, path }) => {
   const map = useMap();
   useEffect(() => {
     if (path?.length) {
       map.fitBounds(L.latLngBounds(path), { padding: [40, 40] });
     } else if (selected) {
-      map.fitBounds(L.latLngBounds([[position.lat, position.lng], [selected.lat, selected.lng]]), { padding: [60, 60] });
+      map.fitBounds(L.latLngBounds([[position.lat, position.lng], [selected.lat, selected.lng]]), { padding: [60, 60], maxZoom: 16 });
+    } else if (places.length) {
+      const points = [[position.lat, position.lng], ...places.map(({ lat, lng }) => [lat, lng])];
+      map.fitBounds(L.latLngBounds(points), { padding: [32, 32], maxZoom: 15 });
     }
-  }, [map, position, selected, path]);
+  }, [map, position, places, selected, path]);
   return null;
 };
 
@@ -97,16 +100,25 @@ const NearbyHospitals = () => {
   const places = useMemo(() => toPlaces(results), [results]);
   const selected = places.find((p) => p.id === selectedId) || null;
 
-  useEffect(() => {
+  const locate = () => {
+    setLocationError("");
     if (!navigator.geolocation) {
       setLocationError("Geolocation is not supported by your browser.");
       return;
     }
     navigator.geolocation.getCurrentPosition(
       (pos) => setPosition({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-      () => setLocationError("Location access denied. Enable it to find hospitals near you."),
-      { enableHighAccuracy: true, timeout: 15000 }
+      (error) => setLocationError(
+        error.code === 1
+          ? "Allow location access to see hospitals near you."
+          : "Your location couldn't be determined. Try again."
+      ),
+      { timeout: 15000, maximumAge: 60000 }
     );
+  };
+
+  useEffect(() => {
+    locate();
   }, []);
 
   const showRoute = async (place, from = position) => {
@@ -138,19 +150,23 @@ const NearbyHospitals = () => {
     }
     setLoading(true);
     setSearchError("");
+    routeRequest.current++;
+    setRouteLoading(false);
+    setRouteError("");
     setSelectedId(null);
     setRoute(null);
     try {
       const res = await axios.get(`${API}/nearby-hospitals`, {
-        params: { lat: point.lat, lng: point.lng, issue: issue.trim() || undefined, radiusKm: 15 },
+        params: { lat: point.lat, lng: point.lng, issue: issue.trim() || undefined },
       });
       if (res.data.success) {
         setResults(res.data);
 
-        const nearest = toPlaces(res.data)[0];
-        if (nearest) showRoute(nearest, point);
-        if (mapsTab && nearest) mapsTab.location.href = googleMapsUrl(point, nearest);
-        else mapsTab?.close();
+        if (mapsTab) {
+          const nearest = toPlaces(res.data)[0];
+          if (nearest) mapsTab.location.href = googleMapsUrl(point, nearest);
+          else mapsTab.close();
+        }
       } else {
         mapsTab?.close();
       }
@@ -164,8 +180,9 @@ const NearbyHospitals = () => {
 
   const navigate = () => {
     if (!position) return;
-    if (selected) {
-      window.open(googleMapsUrl(position, selected), "_blank", "noopener,noreferrer");
+    const destination = selected || places[0];
+    if (destination) {
+      window.open(googleMapsUrl(position, destination), "_blank", "noopener,noreferrer");
     } else {
       search(null, openPendingMapsTab());
     }
@@ -206,7 +223,11 @@ const NearbyHospitals = () => {
           )}
         </section>
 
-        {locationError && <p className="px-5 py-3 rounded-[20px] bg-[#FFECEB] text-[#B42318] text-sm font-semibold">{locationError}</p>}
+        {locationError && (
+          <div className="px-5 py-3 rounded-[20px] bg-[#FFECEB] text-[#B42318] text-sm font-semibold">
+            {locationError} <button type="button" className="underline" onClick={locate}>Try again</button>
+          </div>
+        )}
         {searchError && <p className="px-5 py-3 rounded-[20px] bg-[#FFECEB] text-[#B42318] text-sm font-semibold">{searchError}</p>}
         {results?.externalUnavailable && (
           <p className="px-5 py-3 rounded-[20px] bg-[#FFF4E5] text-[#B45309] text-sm font-semibold">Hospital map data is busy right now, so only AuraHealth doctors are shown. Try again in a minute.</p>
@@ -241,7 +262,7 @@ const NearbyHospitals = () => {
                     attribution={'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}
                     url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                   />
-                  <MapFocus position={position} selected={selected} path={route?.path} />
+                  <MapFocus position={position} places={places} selected={selected} path={route?.path} />
                   {route?.path && <Polyline positions={route.path} pathOptions={{ color: "#4f46e5", weight: 5, opacity: 0.8 }} />}
                   <Marker position={[position.lat, position.lng]} icon={USER_ICON}><Popup>You are here</Popup></Marker>
                   {places.map((place) => (
@@ -273,7 +294,7 @@ const NearbyHospitals = () => {
               <h2 className="mb-3 text-lg font-extrabold">Near you {places.length > 0 && <span className="text-[#6B6A8A] font-bold">· {places.length}</span>}</h2>
               <div className="flex-1 overflow-y-auto flex flex-col gap-2.5 pr-1">
                 {loading && <p className="flex items-center gap-2 text-[#6B6A8A] text-sm"><Loader2 size={14} className="animate-spin" /> Searching nearby…</p>}
-                {!loading && results && places.length === 0 && <p className="text-sm text-[#6B6A8A]">No hospitals found within 15 km.</p>}
+                {!loading && results && !results.externalUnavailable && places.length === 0 && <p className="text-sm text-[#6B6A8A]">No hospitals found near this location.</p>}
                 {!loading && places.map((place, i) => (
                   <div key={place.id} className={`p-4 rounded-[22px] transition-shadow ${place.id === selectedId ? "bg-[#EEEDFF] shadow-[0_0_0_2px_#4F46E5]" : "bg-[#F6F6FD]"}`}>
                     <div className="flex items-start gap-3">

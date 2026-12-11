@@ -86,20 +86,23 @@ async function getHospitalsFromOverpass(lat, lng, radiusKm) {
 
   const query =
     `[out:json][timeout:10];` +
-    `(node["amenity"="hospital"](${around});way["amenity"="hospital"](${around}););` +
-    `out center 300;`;
+    `(nwr["amenity"="hospital"](${around});nwr["healthcare"="hospital"](${around}););` +
+    `out center;`;
 
   const requests = [];
   for (const serverUrl of OVERPASS_SERVERS) {
     const request = axios.post(serverUrl, new URLSearchParams({ data: query }), {
       headers: OSM_HEADERS,
-      timeout: 7000,
+      timeout: 12000,
+    }).then(({ data }) => {
+      if (!Array.isArray(data?.elements) || data.remark) {
+        throw new Error("Incomplete Overpass response");
+      }
+      return data.elements;
     });
     requests.push(request);
   }
-  const response = await Promise.any(requests);
-
-  const items = response.data.elements || [];
+  const items = await Promise.any(requests);
   const hospitals = [];
 
   for (const item of items) {
@@ -112,7 +115,7 @@ async function getHospitalsFromOverpass(lat, lng, radiusKm) {
       point = item.center;
     }
 
-    if (!point || !tags.name) {
+    if (!Number.isFinite(point?.lat) || !Number.isFinite(point?.lon)) {
       continue;
     }
 
@@ -122,7 +125,7 @@ async function getHospitalsFromOverpass(lat, lng, radiusKm) {
     if (tags["addr:city"]) addressParts.push(tags["addr:city"]);
 
     hospitals.push({
-      name: tags.name,
+      name: tags.name || "Hospital",
       lat: point.lat,
       lon: point.lon,
       address: addressParts.length > 0 ? addressParts.join(", ") : null,
@@ -154,21 +157,26 @@ async function searchNominatimInSquare(lat, lng, squareKm) {
     timeout: 8000,
   });
 
-  const places = response.data || [];
+  const places = response.data;
+  if (!Array.isArray(places)) {
+    throw new Error("Invalid Nominatim response");
+  }
   const hospitals = [];
 
   for (const place of places) {
     const isHospital = place.class === "amenity" && (place.type === "hospital" || place.type === "clinic");
-    if (!isHospital || !place.name) {
+    const lat = parseFloat(place.lat);
+    const lon = parseFloat(place.lon);
+    if (!isHospital || !place.name || !Number.isFinite(lat) || !Number.isFinite(lon)) {
       continue;
     }
 
-    const address = place.display_name.split(", ").slice(1, 4).join(", ");
+    const address = place.display_name?.split(", ").slice(1, 4).join(", ");
 
     hospitals.push({
       name: place.name,
-      lat: parseFloat(place.lat),
-      lon: parseFloat(place.lon),
+      lat,
+      lon,
       address: address || null,
     });
   }
@@ -231,7 +239,6 @@ async function getOutsideHospitals(lat, lng, radiusKm) {
 
   hospitals = hospitals.filter((hospital) => hospital.distanceKm <= radiusKm);
   hospitals.sort((a, b) => a.distanceKm - b.distanceKm);
-  hospitals = hospitals.slice(0, 15);
 
   if (hospitalCache.size > 500) {
     hospitalCache.clear();
@@ -262,10 +269,14 @@ async function addRoadDistances(userLat, userLng, hospitals, doctors) {
     }
   }
 
-  if (places.length === 0) {
-    return;
+  const requests = [];
+  for (let start = 0; start < places.length; start += 50) {
+    requests.push(addRoadDistanceBatch(userLat, userLng, places.slice(start, start + 50)));
   }
+  await Promise.all(requests);
+}
 
+async function addRoadDistanceBatch(userLat, userLng, places) {
   const points = [userLng + "," + userLat];
   for (const place of places) {
     points.push(place.lng + "," + place.lat);
