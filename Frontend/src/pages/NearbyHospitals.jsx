@@ -23,16 +23,6 @@ const SELECTED_ICON = makeDotIcon("#dc2626", 22);
 const googleMapsUrl = (from, place) =>
   `https://www.google.com/maps/dir/?api=1&origin=${from.lat},${from.lng}&destination=${place.lat},${place.lng}&travelmode=driving&dir_action=navigate`;
 
-const openPendingMapsTab = () => {
-  const tab = window.open("", "_blank");
-  if (!tab) return null;
-  tab.opener = null;
-  tab.document.title = "Finding nearest hospital…";
-  tab.document.body.innerHTML =
-    '<p style="font-family:system-ui,sans-serif;color:#475569;padding:24px">Finding the nearest hospital and opening directions…</p>';
-  return tab;
-};
-
 const distanceOf = (p) => p.roadDistanceKm ?? p.distanceKm;
 
 const formatDistance = (p) => {
@@ -79,6 +69,8 @@ const MapFocus = ({ position, places, selected, path }) => {
     } else if (places.length) {
       const points = [[position.lat, position.lng], ...places.map(({ lat, lng }) => [lat, lng])];
       map.fitBounds(L.latLngBounds(points), { padding: [32, 32], maxZoom: 15 });
+    } else {
+      map.setView([position.lat, position.lng], 13);
     }
   }, [map, position, places, selected, path]);
   return null;
@@ -86,6 +78,7 @@ const MapFocus = ({ position, places, selected, path }) => {
 
 const NearbyHospitals = () => {
   const [position, setPosition] = useState(null);
+  const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState("");
   const [issue, setIssue] = useState("");
   const [loading, setLoading] = useState(false);
@@ -106,20 +99,23 @@ const NearbyHospitals = () => {
       setLocationError("Geolocation is not supported by your browser.");
       return;
     }
+    setLocating(true);
     navigator.geolocation.getCurrentPosition(
-      (pos) => setPosition({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-      (error) => setLocationError(
-        error.code === 1
-          ? "Allow location access to see hospitals near you."
-          : "Your location couldn't be determined. Try again."
-      ),
+      (pos) => {
+        setPosition({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        setLocating(false);
+      },
+      (error) => {
+        setLocationError(
+          error.code === 1
+            ? "Allow location access to use the in-app map."
+            : "Your location couldn't be determined. Try again."
+        );
+        setLocating(false);
+      },
       { timeout: 15000, maximumAge: 60000 }
     );
   };
-
-  useEffect(() => {
-    locate();
-  }, []);
 
   const showRoute = async (place, from = position) => {
     if (!place || !from) return;
@@ -131,6 +127,7 @@ const NearbyHospitals = () => {
     try {
       const res = await axios.get(`${API}/route`, {
         params: { fromLat: from.lat, fromLng: from.lng, toLat: place.lat, toLng: place.lng },
+        timeout: 15000,
       });
       if (requestId !== routeRequest.current) return;
       if (res.data.success) setRoute(res.data);
@@ -142,12 +139,9 @@ const NearbyHospitals = () => {
     }
   };
 
-  const search = async (coords, mapsTab = null) => {
+  const search = async (coords) => {
     const point = coords || position;
-    if (!point || loading) {
-      mapsTab?.close();
-      return;
-    }
+    if (!point || loading) return;
     setLoading(true);
     setSearchError("");
     routeRequest.current++;
@@ -159,33 +153,20 @@ const NearbyHospitals = () => {
       const res = await axios.get(`${API}/nearby-hospitals`, {
         params: { lat: point.lat, lng: point.lng, issue: issue.trim() || undefined },
       });
-      if (res.data.success) {
-        setResults(res.data);
-
-        if (mapsTab) {
-          const nearest = toPlaces(res.data)[0];
-          if (nearest) mapsTab.location.href = googleMapsUrl(point, nearest);
-          else mapsTab.close();
-        }
-      } else {
-        mapsTab?.close();
-      }
+      if (!res.data.success) throw new Error("Hospital search failed");
+      setResults(res.data);
     } catch {
-      mapsTab?.close();
-      setSearchError("Couldn't fetch nearby hospitals. Please try again.");
+      setSearchError("Couldn't load the in-app hospital results. You can search in Google Maps above.");
     } finally {
       setLoading(false);
     }
   };
 
-  const navigate = () => {
-    if (!position) return;
-    const destination = selected || places[0];
-    if (destination) {
-      window.open(googleMapsUrl(position, destination), "_blank", "noopener,noreferrer");
-    } else {
-      search(null, openPendingMapsTab());
-    }
+  const searchGoogleMaps = (event) => {
+    event.preventDefault();
+    const query = new FormData(event.currentTarget).get("query").trim() || "hospitals near me";
+    const params = new URLSearchParams({ api: "1", query });
+    window.open(`https://www.google.com/maps/search/?${params}`, "_blank", "noopener,noreferrer");
   };
 
   const searchFromLocation = useEffectEvent((point) => search(point));
@@ -199,41 +180,56 @@ const NearbyHospitals = () => {
       <div className="flex flex-col gap-[22px] pb-24">
         <div>
           <h1 className="text-[28px] sm:text-[32px] font-extrabold tracking-[-0.025em]">Hospitals near you</h1>
-          <p className="mt-1.5 text-[15px] text-[#6B6A8A]">Find the closest care, see the fastest way there and open it in Google Maps.</p>
+          <p className="mt-1.5 text-[15px] text-[#6B6A8A]">Search Google Maps for hospitals by name, specialty, or area.</p>
         </div>
 
         <section className="relative overflow-hidden rounded-[32px] bg-[#E6F1FF] p-6 sm:p-7">
           <div aria-hidden="true" className="absolute -right-14 -top-16 w-56 h-56 rounded-full bg-[#D3E6FF]" />
-          <h2 className="relative mb-4 text-xl sm:text-2xl font-extrabold tracking-tight text-[#1E3A8A]">What do you need help with?</h2>
-          <div className="relative flex flex-wrap gap-2">
-            <label className="sr-only" htmlFor="issue">Issue</label>
-            <input id="issue" value={issue} onChange={(e) => setIssue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && search()}
-              placeholder="Optional, e.g. chest pain or fracture"
+          <form onSubmit={searchGoogleMaps} className="relative flex flex-wrap gap-2">
+            <label className="sr-only" htmlFor="hospital-query">Hospital search</label>
+            <input id="hospital-query" name="query" type="search" maxLength={180}
+              placeholder="e.g. hospitals in Kochi"
               className="flex-[1_1_260px] h-[52px] px-5 rounded-full bg-white text-[15px] font-medium placeholder:text-[#9A99B5] focus:outline-none focus:ring-2 focus:ring-blue-300" />
-            <button onClick={() => search()} disabled={!position || loading} className="h-[52px] px-6 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-[15px] font-bold flex items-center gap-2 disabled:opacity-50">
-              {loading ? <Loader2 size={16} className="animate-spin" /> : <Search size={16} />} Search
+            <button type="submit" className="h-[52px] px-6 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-[15px] font-bold flex items-center gap-2">
+              <Search size={16} /> Search in Google Maps
             </button>
-            <button onClick={navigate} disabled={!position || loading} title={selected ? `Directions to ${selected.name}` : "Directions to the nearest hospital"}
-              className="h-[52px] px-6 rounded-full bg-[#12B76A] hover:bg-[#039855] text-white text-[15px] font-bold flex items-center gap-2 disabled:opacity-50">
-              <Navigation size={16} /> Take me there
-            </button>
-          </div>
-          {results?.inferredSpecialization && (
-            <p className="relative mt-3 text-sm text-[#1E3A8A]">Suggested specialty: <span className="px-3 py-1 rounded-full bg-white font-bold">{results.inferredSpecialization}</span></p>
-          )}
+          </form>
         </section>
+
+        {!position && (
+          <button type="button" onClick={locate} disabled={locating}
+            className="self-start flex items-center gap-2 rounded-full bg-white px-5 py-3 text-sm font-bold text-indigo-700 disabled:opacity-50">
+            {locating ? <Loader2 size={16} className="animate-spin" /> : <MapPin size={16} />}
+            {locating ? "Getting your location…" : "Use my location for the in-app map"}
+          </button>
+        )}
+
+        {position && (
+          <section className="rounded-[32px] bg-[#E6F1FF] p-6 sm:p-7">
+            <h2 className="mb-4 text-xl sm:text-2xl font-extrabold tracking-tight text-[#1E3A8A]">Find nearby AuraHealth doctors</h2>
+            <div className="relative flex flex-wrap gap-2">
+              <label className="sr-only" htmlFor="issue">Issue</label>
+              <input id="issue" value={issue} onChange={(e) => setIssue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && search()}
+                placeholder="Optional, e.g. chest pain or fracture"
+                className="flex-[1_1_260px] h-[52px] px-5 rounded-full bg-white text-[15px] font-medium placeholder:text-[#9A99B5] focus:outline-none focus:ring-2 focus:ring-blue-300" />
+              <button onClick={() => search()} disabled={!position || loading} className="h-[52px] px-6 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-[15px] font-bold flex items-center gap-2 disabled:opacity-50">
+                {loading ? <Loader2 size={16} className="animate-spin" /> : <Search size={16} />} Search
+              </button>
+            </div>
+            {results?.inferredSpecialization && (
+              <p className="relative mt-3 text-sm text-[#1E3A8A]">Suggested specialty: <span className="px-3 py-1 rounded-full bg-white font-bold">{results.inferredSpecialization}</span></p>
+            )}
+          </section>
+        )}
 
         {locationError && (
           <div className="px-5 py-3 rounded-[20px] bg-[#FFECEB] text-[#B42318] text-sm font-semibold">
-            {locationError} <button type="button" className="underline" onClick={locate}>Try again</button>
+            {locationError}
           </div>
         )}
         {searchError && <p className="px-5 py-3 rounded-[20px] bg-[#FFECEB] text-[#B42318] text-sm font-semibold">{searchError}</p>}
         {results?.externalUnavailable && (
           <p className="px-5 py-3 rounded-[20px] bg-[#FFF4E5] text-[#B45309] text-sm font-semibold">Hospital map data is busy right now, so only AuraHealth doctors are shown. Try again in a minute.</p>
-        )}
-        {!position && !locationError && (
-          <p className="flex items-center gap-2 text-[#6B6A8A] text-sm"><Loader2 size={16} className="animate-spin" /> Getting your location…</p>
         )}
 
         {position && selected && (
@@ -242,8 +238,8 @@ const NearbyHospitals = () => {
             <div className="flex-[1_1_220px] min-w-0">
               <p className="text-base font-extrabold text-[#054F31] truncate">{selected.name}</p>
               <p className="text-sm text-[#05603A] flex items-center gap-1.5">
-                {routeLoading ? <><Loader2 size={13} className="animate-spin" /> Finding the fastest way…</>
-                  : route ? <>{route.distanceKm} km · <Clock size={13} /> about {route.durationMin} min by car</>
+                {routeLoading ? <><Loader2 size={13} className="animate-spin" /> Finding the shortest route…</>
+                  : route ? <>Shortest route · {route.distanceKm} km · <Clock size={13} /> about {route.durationMin} min by car</>
                   : routeError || formatDistance(selected)}
               </p>
             </div>
@@ -309,7 +305,7 @@ const NearbyHospitals = () => {
                       </div>
                     </div>
                     <div className="flex gap-2 mt-3">
-                      <button onClick={() => showRoute(place)} className="flex-1 h-9 rounded-full bg-white text-indigo-700 text-xs font-bold flex items-center justify-center gap-1"><Route size={13} /> Route</button>
+                      <button onClick={() => showRoute(place)} className="flex-1 h-9 rounded-full bg-white text-indigo-700 text-xs font-bold flex items-center justify-center gap-1"><Route size={13} /> Shortest route</button>
                       <a href={googleMapsUrl(position, place)} target="_blank" rel="noreferrer" className="flex-1 h-9 rounded-full bg-[#12B76A] text-white text-xs font-bold flex items-center justify-center gap-1"><Navigation size={13} /> Go</a>
                     </div>
                   </div>

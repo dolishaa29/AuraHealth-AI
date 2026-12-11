@@ -4,8 +4,8 @@ const axios = require("axios");
 const OVERPASS_SERVERS = [
   "https://overpass-api.de/api/interpreter",
   "https://overpass.private.coffee/api/interpreter",
-  "https://overpass.kumi.systems/api/interpreter",
 ];
+const ASIA_OVERPASS_SERVER = "https://ovp.dresel.systems/api-as/interpreter";
 
 const OSRM_URL = "https://router.project-osrm.org";
 
@@ -91,8 +91,11 @@ async function getHospitalsFromOverpass(lat, lng, radiusKm) {
 
   let confirmedEmpty = false;
   const requests = [];
-  for (const serverUrl of OVERPASS_SERVERS) {
-    const request = axios.post(serverUrl, new URLSearchParams({ data: query }), {
+  const inSouthAsia = lat >= 5 && lat <= 38 && lng >= 65 && lng <= 100;
+  const servers = inSouthAsia ? [...OVERPASS_SERVERS, ASIA_OVERPASS_SERVER] : OVERPASS_SERVERS;
+  for (const serverUrl of servers) {
+    const request = axios.get(serverUrl, {
+      params: { data: query },
       headers: OSM_HEADERS,
       timeout: 12000,
     }).then(({ data }) => {
