@@ -89,6 +89,7 @@ async function getHospitalsFromOverpass(lat, lng, radiusKm) {
     `(nwr["amenity"="hospital"](${around});nwr["healthcare"="hospital"](${around}););` +
     `out center;`;
 
+  let confirmedEmpty = false;
   const requests = [];
   for (const serverUrl of OVERPASS_SERVERS) {
     const request = axios.post(serverUrl, new URLSearchParams({ data: query }), {
@@ -98,11 +99,21 @@ async function getHospitalsFromOverpass(lat, lng, radiusKm) {
       if (!Array.isArray(data?.elements) || data.remark) {
         throw new Error("Incomplete Overpass response");
       }
+      if (data.elements.length === 0) {
+        confirmedEmpty = true;
+        throw new Error("Overpass returned no hospitals");
+      }
       return data.elements;
     });
     requests.push(request);
   }
-  const items = await Promise.any(requests);
+  let items;
+  try {
+    items = await Promise.any(requests);
+  } catch (err) {
+    if (confirmedEmpty) return [];
+    throw err;
+  }
   const hospitals = [];
 
   for (const item of items) {
@@ -164,17 +175,19 @@ async function searchNominatimInSquare(lat, lng, squareKm) {
   const hospitals = [];
 
   for (const place of places) {
-    const isHospital = place.class === "amenity" && (place.type === "hospital" || place.type === "clinic");
+    const category = place.class ?? place.category;
+    const isHospital = ["amenity", "healthcare"].includes(category) && ["hospital", "clinic"].includes(place.type);
     const lat = parseFloat(place.lat);
     const lon = parseFloat(place.lon);
-    if (!isHospital || !place.name || !Number.isFinite(lat) || !Number.isFinite(lon)) {
+    if (!isHospital || !Number.isFinite(lat) || !Number.isFinite(lon)) {
       continue;
     }
 
-    const address = place.display_name?.split(", ").slice(1, 4).join(", ");
+    const [displayName, ...addressParts] = place.display_name?.split(", ") ?? [];
+    const address = addressParts.slice(0, 3).join(", ");
 
     hospitals.push({
-      name: place.name,
+      name: place.name || displayName || (place.type === "clinic" ? "Clinic" : "Hospital"),
       lat,
       lon,
       address: address || null,
@@ -196,7 +209,14 @@ async function getHospitalsFromNominatim(lat, lng, radiusKm) {
   const hospitals = [];
 
   for (const size of squareSizes) {
-    const results = await searchNominatimInSquare(lat, lng, size);
+    let results;
+    try {
+      results = await searchNominatimInSquare(lat, lng, size);
+    } catch (err) {
+      console.log("Nominatim hospital search failed:", err.message);
+      if (size === squareSizes.at(-1) && !hospitals.length) throw err;
+      continue;
+    }
 
     for (const hospital of results) {
 
@@ -224,12 +244,14 @@ async function getOutsideHospitals(lat, lng, radiusKm) {
   try {
     hospitals = await getHospitalsFromOverpass(lat, lng, radiusKm);
   } catch (err) {
-    console.log("Overpass API error, trying Nominatim instead:", err.message);
+    console.log("Overpass hospital search failed:", err.errors?.map((error) => error.response?.status ?? error.message) ?? err.message);
+  }
+  if (!hospitals?.length) {
     try {
       hospitals = await getHospitalsFromNominatim(lat, lng, radiusKm);
     } catch (backupErr) {
       console.log("Nominatim error too:", backupErr.message);
-      return null;
+      return hospitals ?? null;
     }
   }
 
@@ -243,7 +265,9 @@ async function getOutsideHospitals(lat, lng, radiusKm) {
   if (hospitalCache.size > 500) {
     hospitalCache.clear();
   }
-  hospitalCache.set(cacheKey, { hospitals: hospitals, expires: Date.now() + CACHE_TIME_MS });
+  if (hospitals.length) {
+    hospitalCache.set(cacheKey, { hospitals, expires: Date.now() + CACHE_TIME_MS });
+  }
 
   return copyList(hospitals);
 }
